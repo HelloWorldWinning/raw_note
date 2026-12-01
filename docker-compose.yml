@@ -34,7 +34,7 @@ services:
       - "${BIND_IP:-0.0.0.0}:${PRIVATE_PORT:-4444}:443"
     volumes:
       - ${PRIVATE_DIR:-/data/raw_note_d_passwd}:/var/www/html/_tmp
-      - ${TLS_DIR:-/root/raw_note_tls}:/etc/raw_note/tls:ro
+      - ./tls:/etc/raw_note/tls:ro   # /root/raw_note_d/tls, made by install_manger.sh
     environment:
       - TZ=${TZ:-Australia/Perth}
       - MWN_BASE_URL=

@@ -16,7 +16,7 @@
 #   public  notepad  http://<ip>:5555   no password    notes in /data/raw_note_d
 #   private notepad  https://<ip>:4444  user a / pass a notes in /data/raw_note_d_passwd
 #                    (self-signed certificate for the VPS's public IPv4, valid
-#                     30 years, kept in /root/raw_note_tls)
+#                     30 years, kept in /root/raw_note_d/tls)
 # Settings live in /root/raw_note_d/.env (mode 600). Override the install folder
 # with RAW_NOTE_DIR=/some/dir.
 
@@ -30,10 +30,12 @@ CMD_LINK=/usr/local/bin/raw_note
 PROJECT=raw_note                          # docker compose project name
 OLD_DATA_DIR=/data/Minimalist_Web_Notepad # notes of the old single-notepad setup
 BACKUP_DIR_DEFAULT=/data/raw_note_backup
+TLS_DIR="$APP_DIR/tls"                    # HTTPS key + certificate (git-ignored)
+OLD_TLS_DIR=/root/raw_note_tls            # where an earlier version kept them
 TLS_DAYS=10958                            # 30 years: 30 x 365 days + 8 leap days
 
 # Settings stored in .env, with their defaults.
-ENV_KEYS=(PUBLIC_PORT PUBLIC_DIR PRIVATE_PORT PRIVATE_DIR PRIVATE_USER PRIVATE_PASS BIND_IP TZ TLS_DIR TLS_IP)
+ENV_KEYS=(PUBLIC_PORT PUBLIC_DIR PRIVATE_PORT PRIVATE_DIR PRIVATE_USER PRIVATE_PASS BIND_IP TZ TLS_IP)
 # shellcheck disable=SC2034  # read indirectly as ${!d} in load_env
 declare \
     D_PUBLIC_PORT=5555 \
@@ -44,7 +46,6 @@ declare \
     D_PRIVATE_PASS=a \
     D_BIND_IP=0.0.0.0 \
     D_TZ=Australia/Perth \
-    D_TLS_DIR=/root/raw_note_tls \
     D_TLS_IP=
 
 # ---------------------------------------------------------------- output ----
@@ -267,9 +268,19 @@ EOF
 # Make sure TLS_IP is known and a matching certificate exists.
 #   ensure_tls         keep a valid existing certificate (normal case)
 #   ensure_tls force   always make a new one
+# A certificate from the old folder OLD_TLS_DIR is moved into TLS_DIR once
+# (same certificate, so browsers do not warn again); the old folder is removed.
 ensure_tls() {
     mkdir -p "$TLS_DIR"
     chmod 700 "$TLS_DIR"
+    if [ -d "$OLD_TLS_DIR" ] && [ "$OLD_TLS_DIR" != "$TLS_DIR" ]; then
+        if [ ! -s "$TLS_DIR/cert.pem" ] && [ -s "$OLD_TLS_DIR/cert.pem" ] && [ -s "$OLD_TLS_DIR/key.pem" ]; then
+            info "Moving the HTTPS certificate $OLD_TLS_DIR -> $TLS_DIR"
+            cp -a "$OLD_TLS_DIR/." "$TLS_DIR/"
+            chmod 700 "$TLS_DIR"
+        fi
+        rm -rf "$OLD_TLS_DIR"
+    fi
     if [ -z "$TLS_IP" ]; then
         info "Detecting this VPS's public IPv4 for the HTTPS certificate ..."
         TLS_IP=$(detect_public_ip) ||
@@ -311,6 +322,7 @@ ensure_docker() {
 sync_repo() {
     if [ -d "$APP_DIR/.git" ]; then
         info "Updating code in $APP_DIR ..."
+        git -C "$APP_DIR" config core.fileMode false
         git -C "$APP_DIR" fetch -q origin "$BRANCH"
         git -C "$APP_DIR" checkout -q "$BRANCH"
         git -C "$APP_DIR" merge -q --ff-only "origin/$BRANCH" ||
@@ -321,8 +333,11 @@ sync_repo() {
         info "Downloading code to $APP_DIR ..."
         mkdir -p "$(dirname "$APP_DIR")"
         git clone -q -b "$BRANCH" "$REPO_URL" "$APP_DIR"
+        git -C "$APP_DIR" config core.fileMode false
     fi
-    chmod +x "$APP_DIR/install_manger.sh"
+    # The executable bit is set here, not taken from git (core.fileMode is
+    # off above, so this chmod never shows up as a local edit).
+    chmod +x "$APP_DIR/install_manger.sh" "$APP_DIR/minimalist-web-notepad-entrypoint"
     ln -sfn "$APP_DIR/install_manger.sh" "$CMD_LINK"
 }
 
@@ -601,14 +616,15 @@ cmd_uninstall() {  # [--yes]
     if [ "${1:-}" != --yes ]; then
         echo "This removes the containers, images, $APP_DIR and $CMD_LINK."
         echo "Notes are KEPT in $PUBLIC_DIR and $PRIVATE_DIR."
-        echo "The HTTPS certificate is KEPT in $TLS_DIR (a reinstall reuses it)."
+        echo "The HTTPS certificate in $TLS_DIR is removed with it (a reinstall makes"
+        echo "a new one; browsers warn once more). Keep it with: raw_note --backup"
         local a; read -r -p "Type 'yes' to uninstall: " a || exit 1
         [ "$a" = yes ] || { info "Cancelled."; return 0; }
     fi
     dc down --rmi local --remove-orphans || true
     rm -f "$CMD_LINK"
     rm -rf "$APP_DIR"
-    info "Uninstalled. Notes kept in $PUBLIC_DIR and $PRIVATE_DIR, certificate kept in $TLS_DIR."
+    info "Uninstalled. Notes kept in $PUBLIC_DIR and $PRIVATE_DIR."
 }
 
 usage() {
@@ -634,7 +650,7 @@ raw_note manager. Run as root.
                                            copy, or none (leave old notes in place)
   --backup [DIR]                           .tar.gz of both note folders + certificate
                                            (default DIR: $BACKUP_DIR_DEFAULT)
-  --uninstall [--yes]                      remove app; notes and certificate are kept
+  --uninstall [--yes]                      remove app + certificate; notes are kept
   --help
 
 From GitHub (note "bash -s --": plain "| bash --install" does not work):

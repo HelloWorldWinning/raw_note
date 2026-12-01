@@ -18,9 +18,14 @@ COPY .htaccess index.php search.php list.php \
      styles.css editor.js script.js token_badge.js favicon.ico notes.htaccess \
      .Longman_Communication_3000.txt ./
 
-# Entrypoint: notes folder permissions + optional basic auth + optional HTTPS
-COPY minimalist-web-notepad-entrypoint /usr/local/bin/
-ENTRYPOINT ["minimalist-web-notepad-entrypoint"]
+# Entrypoint: notes folder permissions + optional basic auth + optional HTTPS.
+# COPY keeps the file mode of the checkout, which may lack the executable bit
+# (e.g. after a download or a checkout with core.fileMode off), so the mode is
+# set here. Windows line endings, if any, are stripped too.
+COPY minimalist-web-notepad-entrypoint /usr/local/bin/minimalist-web-notepad-entrypoint
+RUN sed -i 's/\r$//' /usr/local/bin/minimalist-web-notepad-entrypoint \
+ && chmod 755 /usr/local/bin/minimalist-web-notepad-entrypoint
+ENTRYPOINT ["/usr/local/bin/minimalist-web-notepad-entrypoint"]
 CMD ["apache2-foreground"]
 
 # 80 = plain HTTP (public notepad), 443 = HTTPS (private notepad, MWN_TLS=1)

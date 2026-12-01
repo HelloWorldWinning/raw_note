@@ -2,6 +2,9 @@
 .env
 .env.tmp.*
 
+# HTTPS key + self-signed certificate written by install_manger.sh
+tls/
+
 # Python caches
 __pycache__/
 

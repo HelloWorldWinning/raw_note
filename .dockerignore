@@ -1,0 +1,10 @@
+# Never send secrets to the Docker build: the private password (.env) and
+# the HTTPS private key (tls/). The Dockerfiles do not use these files.
+.env
+.env.tmp.*
+tls/
+
+# Not needed for the images; keeps the build context small.
+.git/
+editor/node_modules/
+__pycache__/
