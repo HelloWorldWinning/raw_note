@@ -6,7 +6,7 @@
 name: raw_note
 
 services:
-  # Public notepad: no password.
+  # Public notepad: no password, plain HTTP.
   notepad:
     build: .
     ports:
@@ -25,13 +25,16 @@ services:
     restart: unless-stopped
     # No depends_on: notes must keep working even if the tokenizer is down.
 
-  # Private notepad: HTTP basic auth on every page and API call.
+  # Private notepad: HTTPS only (self-signed certificate) + HTTP basic auth
+  # on every page and API call. The published port goes to container port
+  # 443; container port 80 is not published.
   notepad-private:
     build: .
     ports:
-      - "${BIND_IP:-0.0.0.0}:${PRIVATE_PORT:-4444}:80"
+      - "${BIND_IP:-0.0.0.0}:${PRIVATE_PORT:-4444}:443"
     volumes:
       - ${PRIVATE_DIR:-/data/raw_note_d_passwd}:/var/www/html/_tmp
+      - ${TLS_DIR:-/root/raw_note_tls}:/etc/raw_note/tls:ro
     environment:
       - TZ=${TZ:-Australia/Perth}
       - MWN_BASE_URL=
@@ -41,6 +44,10 @@ services:
       - MWN_AUTH_REQUIRED=1        # refuse to start without a user and password
       - MWN_AUTH_USER=${PRIVATE_USER:-a}
       - MWN_AUTH_PASS=${PRIVATE_PASS:-a}
+      - MWN_TLS=1                  # refuse to start without the certificate
+      - MWN_TLS_CERT=/etc/raw_note/tls/cert.pem
+      - MWN_TLS_KEY=/etc/raw_note/tls/key.pem
+      - MWN_TLS_NAME=${TLS_IP:-}   # the IP the certificate was made for
     networks:
       - default
       - tok

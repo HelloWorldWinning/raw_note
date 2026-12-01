@@ -43,5 +43,56 @@ elif [ "$MWN_AUTH_REQUIRED" = "1" ]; then
     exit 1
 fi
 
+# Optional HTTPS on container port 443 (used by the private notepad only).
+#   MWN_TLS=1      -> serve HTTPS on 443 with MWN_TLS_CERT / MWN_TLS_KEY;
+#                     exit if either file is missing (never fall back to
+#                     plain HTTP for private notes)
+#   MWN_TLS unset  -> no TLS, the container is unchanged (public notepad)
+# mod_ssl is loaded here, not with a2enmod in the image, so the public
+# notepad built from the same image never loads it.
+TLS_CONF=/etc/apache2/conf-enabled/zz-raw-note-tls.conf
+rm -f "$TLS_CONF"
+
+if [ "$MWN_TLS" = "1" ]; then
+    : "${MWN_TLS_CERT:=/etc/raw_note/tls/cert.pem}"
+    : "${MWN_TLS_KEY:=/etc/raw_note/tls/key.pem}"
+    if [ ! -s "$MWN_TLS_CERT" ] || [ ! -s "$MWN_TLS_KEY" ]; then
+        echo "raw_note: MWN_TLS=1 but $MWN_TLS_CERT or $MWN_TLS_KEY is missing. Refusing to start." >&2
+        echo "raw_note: create the certificate on the host with: raw_note --tls" >&2
+        exit 1
+    fi
+    SERVER_NAME_LINE=""
+    if [ -n "$MWN_TLS_NAME" ]; then
+        SERVER_NAME_LINE="ServerName $MWN_TLS_NAME"
+    fi
+    cat > "$TLS_CONF" <<EOF
+<IfModule !socache_shmcb_module>
+    LoadModule socache_shmcb_module /usr/lib/apache2/modules/mod_socache_shmcb.so
+</IfModule>
+<IfModule !ssl_module>
+    LoadModule ssl_module /usr/lib/apache2/modules/mod_ssl.so
+</IfModule>
+
+Listen 443 https
+SSLSessionCache shmcb:/var/run/apache2/ssl_scache(512000)
+SSLSessionCacheTimeout 300
+
+<VirtualHost *:443>
+    $SERVER_NAME_LINE
+    DocumentRoot /var/www/html
+    ErrorLog \${APACHE_LOG_DIR}/error.log
+    CustomLog \${APACHE_LOG_DIR}/access.log combined
+
+    SSLEngine on
+    SSLCertificateFile $MWN_TLS_CERT
+    SSLCertificateKeyFile $MWN_TLS_KEY
+    SSLProtocol all -SSLv3 -TLSv1 -TLSv1.1
+    SSLHonorCipherOrder off
+    SSLSessionTickets off
+</VirtualHost>
+EOF
+    echo "raw_note: HTTPS ON (container port 443, certificate $MWN_TLS_CERT)"
+fi
+
 # Run default entrypoint
 exec docker-php-entrypoint "$@"

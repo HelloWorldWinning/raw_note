@@ -13,8 +13,10 @@
 # After install, the command "raw_note" runs this script (menu or same flags).
 #
 # Default setup:
-#   public  notepad  http://<ip>:5555  no password    notes in /data/raw_note_d
-#   private notepad  http://<ip>:4444  user a / pass a notes in /data/raw_note_d_passwd
+#   public  notepad  http://<ip>:5555   no password    notes in /data/raw_note_d
+#   private notepad  https://<ip>:4444  user a / pass a notes in /data/raw_note_d_passwd
+#                    (self-signed certificate for the VPS's public IPv4, valid
+#                     30 years, kept in /root/raw_note_tls)
 # Settings live in /root/raw_note_d/.env (mode 600). Override the install folder
 # with RAW_NOTE_DIR=/some/dir.
 
@@ -28,9 +30,10 @@ CMD_LINK=/usr/local/bin/raw_note
 PROJECT=raw_note                          # docker compose project name
 OLD_DATA_DIR=/data/Minimalist_Web_Notepad # notes of the old single-notepad setup
 BACKUP_DIR_DEFAULT=/data/raw_note_backup
+TLS_DAYS=10958                            # 30 years: 30 x 365 days + 8 leap days
 
 # Settings stored in .env, with their defaults.
-ENV_KEYS=(PUBLIC_PORT PUBLIC_DIR PRIVATE_PORT PRIVATE_DIR PRIVATE_USER PRIVATE_PASS BIND_IP TZ)
+ENV_KEYS=(PUBLIC_PORT PUBLIC_DIR PRIVATE_PORT PRIVATE_DIR PRIVATE_USER PRIVATE_PASS BIND_IP TZ TLS_DIR TLS_IP)
 # shellcheck disable=SC2034  # read indirectly as ${!d} in load_env
 declare \
     D_PUBLIC_PORT=5555 \
@@ -40,7 +43,9 @@ declare \
     D_PRIVATE_USER=a \
     D_PRIVATE_PASS=a \
     D_BIND_IP=0.0.0.0 \
-    D_TZ=Australia/Perth
+    D_TZ=Australia/Perth \
+    D_TLS_DIR=/root/raw_note_tls \
+    D_TLS_IP=
 
 # ---------------------------------------------------------------- output ----
 if [ -t 1 ]; then
@@ -140,8 +145,11 @@ Stop that program, or choose another port (raw_note -> Change ports)."
 
 host_for_check() { if [ "$BIND_IP" = 0.0.0.0 ]; then echo 127.0.0.1; else echo "$BIND_IP"; fi; }
 
+# Address shown in the URLs. The private notepad's URL uses the certificate's
+# IP, because only that address matches the certificate.
 host_for_user() {
     if [ "$BIND_IP" != 0.0.0.0 ]; then echo "$BIND_IP"; return; fi
+    if [ -n "$TLS_IP" ]; then echo "$TLS_IP"; return; fi
     local ip
     ip=$(hostname -I 2>/dev/null | awk '{print $1}')
     echo "${ip:-<server-ip>}"
@@ -168,10 +176,116 @@ run_sub() {
     set -e
 }
 
+# ------------------------------------------------------------------- tls ----
+# The private notepad (port PRIVATE_PORT) serves HTTPS with a self-signed
+# certificate made for the VPS's public IPv4 (TLS_IP). Files in TLS_DIR:
+#   key.pem   private key (EC P-256), mode 600
+#   cert.pem  certificate, valid TLS_DAYS days (30 years), mode 644
+# The public notepad stays plain HTTP and never sees these files.
+
+# Public IPv4 of this VPS, as the internet sees it. Falls back to the source
+# address of the default route (correct on most VPSes, wrong behind NAT).
+detect_public_ip() {
+    local u addr
+    for u in https://api.ipify.org https://ipv4.icanhazip.com https://ifconfig.me/ip https://ipinfo.io/ip; do
+        addr=$(curl -4 -fsS -m 6 "$u" 2>/dev/null | tr -d '[:space:]') || addr=''
+        if valid_ip "$addr"; then echo "$addr"; return 0; fi
+    done
+    addr=$(ip -4 route get 1.1.1.1 2>/dev/null |
+           awk '{for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit }}') || addr=''
+    if valid_ip "$addr"; then
+        warn "IP lookup websites did not answer; using the local address $addr."
+        warn "If that is not the public IP, run: raw_note --tls YOUR.PUBLIC.IP"
+        echo "$addr"
+        return 0
+    fi
+    return 1
+}
+
+# Does cert $1 exist, contain IP $2 and not expire within 30 days?
+cert_ok() {
+    local crt=$1 want=$2 text re
+    [ -s "$crt" ] || return 1
+    text=$(openssl x509 -in "$crt" -noout -text 2>/dev/null) || return 1
+    re="IP Address:${want//./[.]}([^0-9]|\$)"
+    [[ $text =~ $re ]] || return 1
+    openssl x509 -in "$crt" -noout -checkend 2592000 >/dev/null 2>&1
+}
+
+cert_field() {   # enddate | fingerprint
+    local crt="$TLS_DIR/cert.pem" out
+    case "$1" in
+        enddate)     out=$(openssl x509 -in "$crt" -noout -enddate 2>/dev/null) || return 0 ;;
+        fingerprint) out=$(openssl x509 -in "$crt" -noout -fingerprint -sha256 2>/dev/null) || return 0 ;;
+    esac
+    echo "${out#*=}"
+}
+
+# Make a new key + self-signed certificate for IP $1 in TLS_DIR.
+# The previous pair is kept as *.old.<date>.
+make_cert() {
+    local addr=$1 tmp stamp err
+    command -v openssl >/dev/null 2>&1 || die "openssl is missing. Install it and retry."
+    tmp=$(mktemp -d "$TLS_DIR/.new.XXXXXX")
+    cat > "$tmp/openssl.cnf" <<EOF
+[req]
+distinguished_name = dn
+x509_extensions    = ext
+prompt             = no
+
+[dn]
+CN = $addr
+O  = raw_note
+
+[ext]
+basicConstraints       = critical, CA:FALSE
+keyUsage               = critical, digitalSignature
+extendedKeyUsage       = serverAuth
+subjectAltName         = IP:$addr
+subjectKeyIdentifier   = hash
+EOF
+    if ! ( umask 077
+           openssl req -x509 -new -nodes -sha256 -days "$TLS_DAYS" \
+               -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+               -config "$tmp/openssl.cnf" \
+               -keyout "$tmp/key.pem" -out "$tmp/cert.pem" ) >/dev/null 2>"$tmp/err"; then
+        err=$(cat "$tmp/err")
+        rm -rf "$tmp"
+        die "openssl could not create the certificate: $err"
+    fi
+    stamp=$(date +%Y-%m-%d_%H%M%S)
+    [ ! -e "$TLS_DIR/cert.pem" ] || mv -f "$TLS_DIR/cert.pem" "$TLS_DIR/cert.pem.old.$stamp"
+    [ ! -e "$TLS_DIR/key.pem" ]  || mv -f "$TLS_DIR/key.pem"  "$TLS_DIR/key.pem.old.$stamp"
+    mv -f "$tmp/key.pem"  "$TLS_DIR/key.pem"
+    mv -f "$tmp/cert.pem" "$TLS_DIR/cert.pem"
+    chmod 600 "$TLS_DIR/key.pem"
+    chmod 644 "$TLS_DIR/cert.pem"
+    rm -rf "$tmp"
+    info "New self-signed certificate for $addr, valid until $(cert_field enddate)"
+}
+
+# Make sure TLS_IP is known and a matching certificate exists.
+#   ensure_tls         keep a valid existing certificate (normal case)
+#   ensure_tls force   always make a new one
+ensure_tls() {
+    mkdir -p "$TLS_DIR"
+    chmod 700 "$TLS_DIR"
+    if [ -z "$TLS_IP" ]; then
+        info "Detecting this VPS's public IPv4 for the HTTPS certificate ..."
+        TLS_IP=$(detect_public_ip) ||
+            die "Could not detect the public IPv4. Set it by hand: raw_note --tls YOUR.PUBLIC.IP"
+        save_env
+    fi
+    if [ "${1:-}" != force ] && [ -s "$TLS_DIR/key.pem" ] && cert_ok "$TLS_DIR/cert.pem" "$TLS_IP"; then
+        return 0
+    fi
+    make_cert "$TLS_IP"
+}
+
 # --------------------------------------------------------- install steps ----
 ensure_pkgs() {
     local missing=() c
-    for c in git curl; do command -v "$c" >/dev/null 2>&1 || missing+=("$c"); done
+    for c in git curl openssl; do command -v "$c" >/dev/null 2>&1 || missing+=("$c"); done
     [ "${#missing[@]}" -eq 0 ] && return 0
     info "Installing ${missing[*]} ..."
     if command -v apt-get >/dev/null 2>&1; then
@@ -234,19 +348,21 @@ start_stack() {   # build images, then (re)create all containers
 }
 
 # Wait until both notepads answer and the tokenizer counts a real note.
+# Public: plain HTTP, expects 302. Private: HTTPS (self-signed, so curl -k),
+# expects 401 (password required).
 health_check() {
     local h code_pub=000 code_priv=000 tok="" name
     h=$(host_for_check)
     for _ in $(seq 1 60); do
         code_pub=$(curl -s -o /dev/null -m 3 -w '%{http_code}' "http://$h:$PUBLIC_PORT/" || true)
-        code_priv=$(curl -s -o /dev/null -m 3 -w '%{http_code}' "http://$h:$PRIVATE_PORT/" || true)
+        code_priv=$(curl -sk -o /dev/null -m 3 -w '%{http_code}' "https://$h:$PRIVATE_PORT/" || true)
         [ "$code_pub" = 302 ] && [ "$code_priv" = 401 ] && break
         sleep 2
     done
-    if [ "$code_pub" = 302 ]; then info "Public notepad  OK (port $PUBLIC_PORT)"
+    if [ "$code_pub" = 302 ]; then info "Public notepad  OK (port $PUBLIC_PORT, http)"
     else warn "Public notepad did not answer as expected (HTTP $code_pub). See: raw_note --logs"; fi
-    if [ "$code_priv" = 401 ]; then info "Private notepad OK (port $PRIVATE_PORT, password required)"
-    else warn "Private notepad did not answer as expected (HTTP $code_priv, wanted 401). See: raw_note --logs"; fi
+    if [ "$code_priv" = 401 ]; then info "Private notepad OK (port $PRIVATE_PORT, https, password required)"
+    else warn "Private notepad did not answer as expected over https (HTTP $code_priv, wanted 401). See: raw_note --logs"; fi
 
     # Token counter end to end: save a scratch note, count it, delete it.
     [ "$code_pub" = 302 ] || return 0
@@ -272,10 +388,14 @@ summary() {
     ip=$(host_for_user)
     echo
     echo "${C_B}raw_note${C_N}  (code: $APP_DIR, settings: $ENV_FILE)"
-    printf '  Public   http://%s:%s   no password            notes: %s (%s)\n' \
+    printf '  Public   http://%s:%s    no password            notes: %s (%s)\n' \
         "$ip" "$PUBLIC_PORT" "$PUBLIC_DIR" "$(note_count "$PUBLIC_DIR")"
-    printf '  Private  http://%s:%s   login: %s / %s   notes: %s (%s)\n' \
+    printf '  Private  https://%s:%s   login: %s / %s   notes: %s (%s)\n' \
         "$ip" "$PRIVATE_PORT" "$PRIVATE_USER" "$PRIVATE_PASS" "$PRIVATE_DIR" "$(note_count "$PRIVATE_DIR")"
+    printf '  HTTPS    self-signed for %s, valid until %s, files in %s\n' \
+        "${TLS_IP:-?}" "$(cert_field enddate)" "$TLS_DIR"
+    printf '           SHA-256 fingerprint %s\n' "$(cert_field fingerprint)"
+    echo "           The browser warns once (self-signed): compare the fingerprint, then accept."
     printf '  Listen IP %s   Time zone %s\n' "$BIND_IP" "$TZ"
     if [ "$PRIVATE_USER" = a ] && [ "$PRIVATE_PASS" = a ]; then
         echo "  Login a / a is the built-in default; nothing to set up. Optional change: raw_note --passwd USER PASS"
@@ -291,6 +411,7 @@ cmd_install() {
     sync_repo
     load_env      # keeps the settings of an earlier install
     save_env
+    ensure_tls    # keeps a valid certificate of an earlier install
     prepare_dirs
     check_ports_free "$PUBLIC_PORT" "$PRIVATE_PORT"
     start_stack
@@ -305,15 +426,23 @@ cmd_status() {
     dc ps --format 'table {{.Service}}\t{{.State}}\t{{.Status}}\t{{.Ports}}' || true
 }
 
-cmd_start()   { need_root; need_installed; load_env; check_ports_free "$PUBLIC_PORT" "$PRIVATE_PORT"; dc up -d; health_check; }
+cmd_start()   { need_root; need_installed; load_env; ensure_tls; check_ports_free "$PUBLIC_PORT" "$PRIVATE_PORT"; dc up -d; health_check; }
 cmd_stop()    { need_root; need_installed; dc stop; info "Stopped."; }
-cmd_restart() { need_root; need_installed; load_env; dc restart; health_check; }
+cmd_restart() { need_root; need_installed; load_env; ensure_tls; dc restart; health_check; }
 cmd_logs()    { need_installed; dc logs -f --tail 100; }
 
+# Pull the code, then go on with the freshly pulled script, so steps added
+# in the new version (new settings, new files) run in this same update.
 cmd_update() {
     need_root; need_installed
     sync_repo
+    exec bash "$APP_DIR/install_manger.sh" --after-update
+}
+
+cmd_after_update() {
+    need_root; need_installed
     load_env; save_env
+    ensure_tls
     start_stack
     health_check
     summary
@@ -366,6 +495,26 @@ cmd_tz() {       # ZONE
     save_env
     dc up -d notepad notepad-private
     info "Time zone is now $TZ (used for new note names and list dates)."
+}
+
+# New self-signed certificate for the private notepad. IP: the given one,
+# or the detected public IPv4. Browsers warn once more after this.
+cmd_tls() {      # [IP]
+    need_root; need_installed
+    load_env
+    if [ -n "${1:-}" ]; then
+        valid_ip "$1" || die "The certificate IP must be an IPv4 address, e.g. 203.0.113.7."
+        TLS_IP=$1
+    else
+        info "Detecting this VPS's public IPv4 ..."
+        TLS_IP=$(detect_public_ip) ||
+            die "Could not detect the public IPv4. Give it: raw_note --tls YOUR.PUBLIC.IP"
+    fi
+    save_env
+    ensure_tls force
+    dc up -d --force-recreate notepad-private   # Apache reads the certificate only at start
+    health_check
+    summary
 }
 
 # Move every entry of folder $1 into folder $2; never overwrite.
@@ -432,12 +581,16 @@ EOF
     summary
 }
 
+# Backs up both note folders and the HTTPS key + certificate, so a restore
+# keeps the same certificate (browsers do not warn again).
 cmd_backup() {   # [DIR]
     need_root; need_installed; load_env
     local dest=${1:-$BACKUP_DIR_DEFAULT} f
+    local paths=("${PUBLIC_DIR#/}" "${PRIVATE_DIR#/}")
+    [ ! -d "$TLS_DIR" ] || paths+=("${TLS_DIR#/}")
     mkdir -p "$dest"
     f="$dest/raw_note_$(date +%Y-%m-%d_%H%M%S).tar.gz"
-    tar -czf "$f" -C / "${PUBLIC_DIR#/}" "${PRIVATE_DIR#/}"
+    tar -czf "$f" -C / "${paths[@]}"
     chmod 600 "$f"
     info "Backup written: $f ($(du -h "$f" | cut -f1))"
     echo "  Restore: tar -xzf $f -C /"
@@ -448,13 +601,14 @@ cmd_uninstall() {  # [--yes]
     if [ "${1:-}" != --yes ]; then
         echo "This removes the containers, images, $APP_DIR and $CMD_LINK."
         echo "Notes are KEPT in $PUBLIC_DIR and $PRIVATE_DIR."
+        echo "The HTTPS certificate is KEPT in $TLS_DIR (a reinstall reuses it)."
         local a; read -r -p "Type 'yes' to uninstall: " a || exit 1
         [ "$a" = yes ] || { info "Cancelled."; return 0; }
     fi
     dc down --rmi local --remove-orphans || true
     rm -f "$CMD_LINK"
     rm -rf "$APP_DIR"
-    info "Uninstalled. Notes kept in $PUBLIC_DIR and $PRIVATE_DIR."
+    info "Uninstalled. Notes kept in $PUBLIC_DIR and $PRIVATE_DIR, certificate kept in $TLS_DIR."
 }
 
 usage() {
@@ -465,7 +619,7 @@ raw_note manager. Run as root.
                                            (run again to repair; keeps settings)
   bash install_manger.sh                   interactive menu
 
-  --status                                 URLs, folders, container state
+  --status                                 URLs, folders, certificate, container state
   --start | --stop | --restart
   --logs                                   follow container logs (Ctrl-C quits)
   --update                                 git pull + rebuild + restart
@@ -473,11 +627,14 @@ raw_note manager. Run as root.
   --ports PUBLIC PRIVATE                   e.g. --ports 5555 4444
   --bind IP                                listen IP: 0.0.0.0 = all, 127.0.0.1 = local only
   --tz ZONE                                e.g. --tz Australia/Perth
+  --tls [IP]                               new self-signed HTTPS certificate (30 years)
+                                           for the private notepad; IP default: the
+                                           detected public IPv4 of this VPS
   --data PUBLIC_DIR PRIVATE_DIR [MODE]     change note folders; MODE: move (default),
                                            copy, or none (leave old notes in place)
-  --backup [DIR]                           .tar.gz of both note folders
+  --backup [DIR]                           .tar.gz of both note folders + certificate
                                            (default DIR: $BACKUP_DIR_DEFAULT)
-  --uninstall [--yes]                      remove app; notes are kept
+  --uninstall [--yes]                      remove app; notes and certificate are kept
   --help
 
 From GitHub (note "bash -s --": plain "| bash --install" does not work):
@@ -515,6 +672,17 @@ menu_data() {
     run_sub cmd_data "$a" "$b" "$m"
 }
 
+menu_tls() {
+    load_env
+    echo "Current certificate: IP ${TLS_IP:-none}, valid until $(cert_field enddate)"
+    echo "A new certificate makes every browser warn once more."
+    ask "IP for the new certificate (type 'detect' to look it up)" "${TLS_IP:-detect}"
+    local a=$REPLY
+    [ "$a" != detect ] || a=''
+    confirm "Make a new certificate${a:+ for $a}?" || { info "Nothing changed."; return; }
+    run_sub cmd_tls "$a"
+}
+
 menu_bind() { load_env; ask "Listen IP (0.0.0.0 = all, 127.0.0.1 = local only)" "$BIND_IP"; run_sub cmd_bind "$REPLY"; }
 menu_tz()   { load_env; ask "Time zone" "$TZ"; run_sub cmd_tz "$REPLY"; }
 menu_backup() { ask "Backup folder" "$BACKUP_DIR_DEFAULT"; run_sub cmd_backup "$REPLY"; }
@@ -530,14 +698,14 @@ menu() {
         clear 2>/dev/null || true
         load_env
         echo "${C_B}raw_note manager${C_N}   $APP_DIR"
-        echo "  public :$PUBLIC_PORT -> $PUBLIC_DIR"
-        echo "  private:$PRIVATE_PORT -> $PRIVATE_DIR  (user $PRIVATE_USER)"
+        echo "  public :$PUBLIC_PORT  http  -> $PUBLIC_DIR"
+        echo "  private:$PRIVATE_PORT  https -> $PRIVATE_DIR  (user $PRIVATE_USER, cert IP ${TLS_IP:-none})"
         echo
         echo "   1) Status              2) Start             3) Stop"
         echo "   4) Restart             5) Logs (Ctrl-C)     6) Update (git pull + rebuild)"
         echo "   7) Private login       8) Ports             9) Note folders"
         echo "  10) Listen IP          11) Time zone        12) Backup notes"
-        echo "  13) Uninstall           0) Exit"
+        echo "  13) HTTPS certificate  14) Uninstall         0) Exit"
         echo
         ask "Choose"
         case "$REPLY" in
@@ -553,7 +721,8 @@ menu() {
             10) menu_bind ;;
             11) menu_tz ;;
             12) menu_backup ;;
-            13) run_sub cmd_uninstall; is_installed || exit 0 ;;
+            13) menu_tls ;;
+            14) run_sub cmd_uninstall; is_installed || exit 0 ;;
             0|q|Q) exit 0 ;;
             *)  warn "Unknown choice: $REPLY" ;;
         esac
@@ -579,10 +748,12 @@ main() {
         --restart)   cmd_restart ;;
         --logs)      cmd_logs ;;
         --update)    cmd_update ;;
+        --after-update) cmd_after_update ;;   # internal: second half of --update
         --passwd)    [ $# -eq 3 ] || die "Usage: --passwd USER PASS"; cmd_passwd "$2" "$3" ;;
         --ports)     [ $# -eq 3 ] || die "Usage: --ports PUBLIC PRIVATE"; cmd_ports "$2" "$3" ;;
         --bind)      [ $# -eq 2 ] || die "Usage: --bind IP"; cmd_bind "$2" ;;
         --tz)        [ $# -eq 2 ] || die "Usage: --tz ZONE"; cmd_tz "$2" ;;
+        --tls)       [ $# -le 2 ] || die "Usage: --tls [IP]"; cmd_tls "${2:-}" ;;
         --data)      [ $# -ge 3 ] && [ $# -le 4 ] || die "Usage: --data PUBLIC_DIR PRIVATE_DIR [move|copy|none]"
                      cmd_data "$2" "$3" "${4:-move}" ;;
         --backup)    cmd_backup "${2:-}" ;;
