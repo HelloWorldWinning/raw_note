@@ -122,4 +122,35 @@ body * {
     line-height: 140% !important;
 }
 
+/* Each number is part of its row's layout only. The width follows the
+   number of digits in the document, with 2px on the left and a 5px gap. */
+#editor .cm-line {
+    position: relative;
+    padding-left: calc(var(--note-number-width, 1ch) + 7px);
+}
+#editor .cm-line[data-note-line]::before {
+    content: attr(data-note-line);
+    content: attr(data-note-line) / "";
+    position: absolute;
+    top: 0;
+    left: 2px;
+    width: var(--note-number-width, 1ch);
+    font-size: inherit;
+    line-height: inherit;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    direction: ltr;
+    white-space: nowrap;
+    opacity: 0.30;
+    pointer-events: none;
+    -webkit-user-select: none;
+    user-select: none;
+}
 
+/* A fractional starting height can distort CodeMirror's scale estimate
+   by thousands of pixels after a huge paste on a CSS-zoomed page. */
+@supports (min-height: round(down, 100%, 1px)) {
+    #editor .cm-content {
+        min-height: round(down, 100%, 1px);
+    }
+}

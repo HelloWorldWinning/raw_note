@@ -29,7 +29,7 @@
  *  Build: cd editor && npm ci && npm run build   (writes ../editor.js)
  */
 import { EditorState } from '@codemirror/state';
-import { EditorView, ViewPlugin, keymap } from '@codemirror/view';
+import { EditorView, ViewPlugin, keymap, Decoration } from '@codemirror/view';
 import {
   history, historyKeymap, standardKeymap,
   insertNewline, deleteCharBackwardStrict,
@@ -244,6 +244,22 @@ function scrollToMatch(range, view) {
   });
 }
 
+// Put a number on each rendered text row. CSS draws it outside the text,
+// so there is no second vertical layout to drift during a very long scroll.
+// CodeMirror may also render the selection endpoints outside the viewport.
+function numberedRows(view) {
+  var doc = view.state.doc, sel = view.state.selection.main;
+  var starts = new Set([doc.lineAt(sel.anchor).from, doc.lineAt(sel.head).from]);
+  for (var block of view.viewportLineBlocks) starts.add(block.from);
+  var rows = [];
+  for (var from of starts) {
+    rows.push(Decoration.line({
+      attributes: { 'data-note-line': String(doc.lineAt(from).number) },
+    }).range(from));
+  }
+  return Decoration.set(rows, true);
+}
+
 // ---- editor ---------------------------------------------------------------
 
 (function () {
@@ -254,6 +270,25 @@ function scrollToMatch(range, view) {
 
   var readOnly = textarea.readOnly;
   var listeners = [];
+
+  // After a multiline paste or Enter at EOF, the final scroll range may
+  // settle a frame late. Check the actual scroller once after layout.
+  // Don't move the viewport on ordinary keystrokes, navigation or search.
+  var endFrame = 0;
+  function revealNewEnd(u) {
+    var sel = u.state.selection.main;
+    if (u.state.doc.lines <= u.startState.doc.lines ||
+        !sel.empty || sel.head !== u.state.doc.length || !u.view.hasFocus) return;
+    if (endFrame) cancelAnimationFrame(endFrame);
+    endFrame = requestAnimationFrame(function () {
+      endFrame = 0;
+      var view = u.view, current = view.state.selection.main;
+      if (!view.hasFocus || !current.empty || current.head !== view.state.doc.length) return;
+      var scroller = view.scrollDOM;
+      if (scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop > 1)
+        scroller.scrollTop = scroller.scrollHeight;
+    });
+  }
 
   var view = new EditorView({
     state: EditorState.create({
@@ -274,6 +309,10 @@ function scrollToMatch(range, view) {
           { key: 'Enter', run: insertNewline },
           { key: 'Backspace', run: deleteCharBackwardStrict },
         ].concat(searchKeymap, historyKeymap, standardKeymap)),
+        EditorView.decorations.of(numberedRows),
+        EditorView.editorAttributes.of(function (view) {
+          return { style: '--note-number-width: ' + String(view.state.doc.lines).length + 'ch' };
+        }),
         EditorView.lineWrapping,
         // Layout the editor needs to work, kept here and not only in
         // styles.css: a stale cached styles.css must not break scrolling.
@@ -332,6 +371,7 @@ function scrollToMatch(range, view) {
         }),
         EditorView.updateListener.of(function (u) {
           if (!u.docChanged) return;
+          revealNewEnd(u);
           for (var i = 0; i < listeners.length; i++) listeners[i]();
         }),
       ],
