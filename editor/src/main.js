@@ -21,13 +21,6 @@
  *    - A jump to a match keeps a few lines of context above / below it
  *      instead of landing on the window edge (scrollToMatch).
  *
- *  Line numbers (lineNumbers + GUTTER_* below) are kept in the background:
- *  smaller digits, faded text colour, no gutter background, no border, no
- *  current-line highlight. They follow the text colour, so light and dark
- *  mode both work with no extra CSS. With line wrapping, a number sits next
- *  to the first screen line of its line. Copy / save / print never include
- *  them (they are not part of the text).
- *
  *  Progressive enhancement: index.php still prints the note into the
  *  textarea. This script replaces it and exposes window.rawNoteEditor for
  *  script.js. If this script fails to load or throws, the textarea stays
@@ -36,7 +29,7 @@
  *  Build: cd editor && npm ci && npm run build   (writes ../editor.js)
  */
 import { EditorState } from '@codemirror/state';
-import { EditorView, ViewPlugin, keymap, lineNumbers } from '@codemirror/view';
+import { EditorView, ViewPlugin, keymap } from '@codemirror/view';
 import {
   history, historyKeymap, standardKeymap,
   insertNewline, deleteCharBackwardStrict,
@@ -251,18 +244,6 @@ function scrollToMatch(range, view) {
   });
 }
 
-// ---- line numbers ---------------------------------------------------------
-// Tune how quiet the numbers are here.
-var GUTTER_FONT_SCALE = 0.75;  // digit size, relative to the note text
-var GUTTER_OPACITY = 0.35;     // 1 = same colour as the text, 0 = invisible
-var GUTTER_MIN_DIGITS = 3;     // width reserved up front, so the text does not
-                               // shift right at line 10 and line 100
-var GUTTER_PAD_LEFT = '8px';   // space left of the digits
-// styles.css sets line-height 140% !important on everything. 140% of the
-// smaller digit font would make each number line shorter than its text line,
-// so the gutter line height is scaled up to the same pixel height.
-var TEXT_LINE_HEIGHT = 1.4;
-
 // ---- editor ---------------------------------------------------------------
 
 (function () {
@@ -285,7 +266,6 @@ var TEXT_LINE_HEIGHT = 1.4;
         EditorState.changeFilter.of(function () { return !readOnly; }),
         // Keep keyboard selection, copying and search available when read-only.
         EditorView.contentAttributes.of(readOnly ? { tabindex: '0', 'aria-readonly': 'true' } : {}),
-        lineNumbers(),
         history(),
         search({ top: true, scrollToMatch: scrollToMatch }),
         matchCounter,
@@ -308,25 +288,6 @@ var TEXT_LINE_HEIGHT = 1.4;
           '.cm-scroller': { overflow: 'auto', overscrollBehavior: 'none' },
           '.cm-content': { paddingTop: '5px', paddingBottom: '5px' },
           '.cm-line': { paddingLeft: '10px', paddingRight: '10px' },
-          // Line numbers (see GUTTER_* above). '&.cm-editor' makes these
-          // win over CodeMirror's default grey gutter with its border.
-          '&.cm-editor .cm-gutters': {
-            backgroundColor: 'transparent',
-            color: 'inherit',
-            border: 'none',
-            userSelect: 'none',
-          },
-          // !important: styles.css forces text-align left and line-height
-          // 140% on every element (body * ... !important).
-          '&.cm-editor .cm-lineNumbers .cm-gutterElement': {
-            fontSize: (GUTTER_FONT_SCALE * 100) + '%',
-            lineHeight: (TEXT_LINE_HEIGHT / GUTTER_FONT_SCALE).toFixed(4) + ' !important',
-            textAlign: 'right !important',
-            fontVariantNumeric: 'tabular-nums',
-            opacity: String(GUTTER_OPACITY),
-            padding: '0 0 0 ' + GUTTER_PAD_LEFT,
-            minWidth: 'calc(' + GUTTER_MIN_DIGITS + 'ch + ' + GUTTER_PAD_LEFT + ')',
-          },
           // Search panel extras (see matchCounter). All sizes are in the
           // Find field's em (both use font-size 70% of the panel).
           //   Find field: right padding reserved for the counter; set by
@@ -393,4 +354,3 @@ var TEXT_LINE_HEIGHT = 1.4;
     view: view,
   };
 })();
-
