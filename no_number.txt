@@ -1,0 +1,1 @@
+docker compose up -d --build notepad notepad-private
