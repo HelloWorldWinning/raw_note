@@ -1,0 +1,31 @@
+Only `styles.css` needs to change. Move the reserved space and the number to the right side, in the line-number block near the bottom:
+
+```diff
+ #editor .cm-line {
+     position: relative;
+-    padding-left: calc(var(--note-number-width, 1ch) + 7px);
++    padding-right: calc(var(--note-number-width, 1ch) + 7px);
+ }
+ #editor .cm-line[data-note-line]::before {
+     ...
+-    left: 2px;
++    right: 2px;
+```
+
+The left padding falls back to the `10px` set by your earlier `#editor .cm-line` rule. `main.js` stays as it is, so you don't need to rebuild `editor.js`.
+
+To apply it and redeploy:
+
+```bash
+cd /root/raw_note_d
+sed -i \
+  -e 's/padding-left: calc(var(--note-number-width/padding-right: calc(var(--note-number-width/' \
+  -e 's/^\( *\)left: 2px;/\1right: 2px;/' \
+  -e 's/2px on the left/2px on the right/' \
+  styles.css
+docker compose up -d --build notepad notepad-private
+```
+
+Then hard-refresh the page (Ctrl+Shift+R, or Cmd+Shift+R on Mac) so the browser doesn't use the cached CSS.
+
+Each number will sit on the first visual row of its line, so wrapped lines work as before. If an overlay scrollbar (macOS or phones) covers the numbers while you scroll, use `right: 12px` and change `+ 7px` to `+ 17px`.
