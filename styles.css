@@ -126,14 +126,14 @@ body * {
    number of digits in the document, with 2px on the left and a 5px gap. */
 #editor .cm-line {
     position: relative;
-    padding-left: calc(var(--note-number-width, 1ch) + 7px);
+    padding-right: calc(var(--note-number-width, 1ch) + 7px);
 }
 #editor .cm-line[data-note-line]::before {
     content: attr(data-note-line);
     content: attr(data-note-line) / "";
     position: absolute;
     top: 0;
-    left: 2px;
+    right: 2px;
     width: var(--note-number-width, 1ch);
     font-size: inherit;
     line-height: inherit;

@@ -1,0 +1,156 @@
+/*! Minimalist Web Notepad | https://github.com/pereorga/minimalist-web-notepad */
+
+html, body {
+    height: 100%;
+}
+body {
+    margin: 0;
+    overscroll-behavior: none;
+    background: #ebeef1;
+}
+.container {
+    position: fixed;
+    top: 1px;
+    right: 1px;
+    bottom: 1px;
+    left: 1px;
+}
+#content {
+    font-size: 100%;
+    margin: 0;
+    overscroll-behavior: none;
+    padding-top: 5px;
+    padding-bottom: 5px;
+    padding-left: 10px;
+    padding-right: 10px;
+    overflow-y: auto;
+    resize: none;
+    width: 100%;
+    height: 100%;
+    min-height: 100%;
+    box-sizing: border-box;
+    border: none;
+    outline: none;
+    overscroll-behavior: none;
+}
+/* CodeMirror editor (editor.js) that replaces #content: same look. */
+#editor {
+    height: 100%;
+    background: #fff;
+}
+#editor.cm-focused {
+    outline: none;
+}
+#editor .cm-scroller {
+    overscroll-behavior: none;
+}
+#editor .cm-content {
+    padding-top: 5px;
+    padding-bottom: 5px;
+}
+#editor .cm-line {
+    padding-left: 10px;
+    padding-right: 10px;
+}
+#printable {
+    display: none;
+}
+
+@media (prefers-color-scheme: dark) {
+    html, body {
+    height: 100%;
+}
+body {
+        background: #383934;
+    }
+    #content {
+        background: #282923;
+        color: #f8f8f2;
+        border: 0;
+    }
+    #editor {
+        background: #282923;
+        color: #f8f8f2;
+    }
+    #editor .cm-content {
+        caret-color: #f8f8f2;
+    }
+    #editor .cm-panels {
+        background: #383934;
+        color: #f8f8f2;
+    }
+    #editor .cm-panels input,
+    #editor .cm-panels button {
+        background: #282923;
+        color: #f8f8f2;
+    }
+}
+
+@media print {
+    .container {
+        display: none;
+    }
+    #printable {
+        display: block;
+        white-space: pre-wrap;
+        word-break: break-word;
+    }
+}
+
+
+
+
+/* Custom font styling */
+@font-face {
+    font-family: 'WebSFPro';
+    src: url('https://raw.githubusercontent.com/HelloWorldWinning/vps/main/folder_font_test/SF_Pro/SF-Pro.ttf') format('truetype');
+    font-display: swap;
+}
+/*
+body * {
+    font-family: -apple-system, BlinkMacSystemFont, "WebSFPro", sans-serif !important;
+    font-weight: 300 ;
+    text-align: left !important;
+    line-height: 140% !important;
+} */
+
+body * {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI",
+                 Arial, sans-serif !important;
+    font-weight: 300;
+    text-align: left  !important;
+    line-height: 140% !important;
+}
+
+/* Each number is part of its row's layout only. The width follows the
+   number of digits in the document, with 2px on the left and a 5px gap. */
+#editor .cm-line {
+    position: relative;
+    padding-left: calc(var(--note-number-width, 1ch) + 7px);
+}
+#editor .cm-line[data-note-line]::before {
+    content: attr(data-note-line);
+    content: attr(data-note-line) / "";
+    position: absolute;
+    top: 0;
+    left: 2px;
+    width: var(--note-number-width, 1ch);
+    font-size: inherit;
+    line-height: inherit;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    direction: ltr;
+    white-space: nowrap;
+    opacity: 0.30;
+    pointer-events: none;
+    -webkit-user-select: none;
+    user-select: none;
+}
+
+/* A fractional starting height can distort CodeMirror's scale estimate
+   by thousands of pixels after a huge paste on a CSS-zoomed page. */
+@supports (min-height: round(down, 100%, 1px)) {
+    #editor .cm-content {
+        min-height: round(down, 100%, 1px);
+    }
+}
