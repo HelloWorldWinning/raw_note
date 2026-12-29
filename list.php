@@ -174,7 +174,7 @@ function human_size($bytes) {
         .note-preview {
             display: block;
             font-size: 14px;
-            color: #666;
+            color: #000;
             line-height: 1.6;
             word-break: break-word;
             text-decoration: none;
