@@ -199,9 +199,9 @@ function human_size($bytes) {
             width: 22%;
         }
         .note-title {
-            font-size: 16px;
-            font-weight: 600;
-            color: #0066cc;
+            font-size: 15px;
+            font-weight: 500;
+            color: #555;
             text-decoration: none;
             display: block;
             word-break: break-word;
