@@ -148,12 +148,8 @@ function human_size($bytes) {
 
         .notes-table tbody tr {
             border-bottom: 1px solid #eee;
-            transition: background 0.15s ease;
         }
 
-        .notes-table tbody tr:hover {
-            background: #f8fbff;
-        }
 
         .notes-table td {
             padding: 20px;
